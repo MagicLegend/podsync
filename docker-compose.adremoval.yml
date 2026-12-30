@@ -1,0 +1,21 @@
+services:
+  podsync:
+    build:
+      context: .
+      dockerfile: Dockerfile.adremoval
+    image: localhost/podsync-adremoval:latest
+    container_name: podsync
+    restart: unless-stopped
+    ports:
+      - 8080:8080
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./db:/app/db
+      # Episodes, matches data_dir = "/app/data/"
+      - ./data:/app/data
+      # Model weights and analysis reports
+      - ./models:/app/models
+    # NVIDIA GPU (on Unraid: install the Nvidia Driver plugin). Remove both lines to run on CPU.
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all

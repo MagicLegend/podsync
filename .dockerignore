@@ -2,3 +2,8 @@
 node_modules/
 vendor/
 bin/
+# Local runtime data
+data/
+db/
+models/
+config.toml

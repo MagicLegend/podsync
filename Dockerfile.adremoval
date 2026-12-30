@@ -1,0 +1,46 @@
+# Podsync with local advertisement removal, see docs/ad_removal.md
+# Kept separate from Dockerfile to simplify rebasing on upstream.
+FROM golang:1.26 AS builder
+
+ARG TAG="nightly"
+ARG COMMIT=""
+
+WORKDIR /build
+
+COPY . .
+
+RUN CGO_ENABLED=0 make build TAG="${TAG}" COMMIT="${COMMIT}"
+
+RUN wget -O /usr/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp && \
+    chmod a+rwx /usr/bin/yt-dlp
+
+FROM denoland/deno:bin AS deno
+
+# glibc is required by the CTranslate2 and onnxruntime wheels
+FROM python:3.13-slim
+
+# GPU=false skips the CUDA libraries for a much smaller, CPU only image
+ARG GPU=true
+
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates ffmpeg tzdata && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY requirements-adremoval.txt requirements-adremoval-gpu.txt ./
+RUN pip install --no-cache-dir -r requirements-adremoval.txt && \
+    if [ "${GPU}" = "true" ]; then pip install --no-cache-dir -r requirements-adremoval-gpu.txt; fi
+
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.13/site-packages/nvidia/cublas/lib
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+# Writable for yt-dlp self updates
+RUN chmod 777 /usr/local/bin
+COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=builder /usr/bin/yt-dlp /usr/local/bin/youtube-dl
+COPY --from=builder /build/bin/podsync /app/podsync
+COPY --from=builder /build/html/index.html /app/html/index.html
+
+ENTRYPOINT ["/app/podsync"]
+CMD ["--no-banner"]

@@ -38,3 +38,7 @@ config.toml
 data
 
 .claude/settings.local.json
+/models
+
+# Python
+__pycache__/
