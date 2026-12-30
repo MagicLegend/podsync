@@ -6,6 +6,21 @@
 [cleanup]
 keep_last = 50  # Keep last 50 episodes globally (unless overridden per feed)
 
+# Optional. Remove advertisements from audio episodes with local AI models (see docs/ad_removal.md).
+# Feeds can override any of these in [feeds.ID1.ad_removal].
+# [ad_removal]
+# enabled = true
+# whisper_model = "base"        # faster-whisper model, "small" transcribes better
+# device = "auto"               # "auto", "cpu" or "cuda"
+# compute_type = "auto"
+# confidence_threshold = 0.9
+# sponsorblock = true
+# commercial_phrases = []       # e.g. brand names that count as commercial evidence
+# cache_dir = "/app/models"     # model weights and analysis reports
+# max_attempts = 3
+# on_failure = "publish_original" # or "skip"
+# timeout = 240                 # minutes per episode
+
 # Web server related configuration.
 [server]
 # HTTP server port.

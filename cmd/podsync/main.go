@@ -9,7 +9,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hashicorp/go-multierror"
 	"github.com/jessevdk/go-flags"
+	"github.com/mxpv/podsync/pkg/adremoval"
 	"github.com/mxpv/podsync/pkg/feed"
 	"github.com/mxpv/podsync/pkg/model"
 	"github.com/mxpv/podsync/services/migrate"
@@ -30,6 +32,10 @@ type Opts struct {
 	Headless               bool   `long:"headless"`
 	MigrateFilenames       bool   `long:"migrate-filenames" description:"Migrate existing downloaded filenames to current filename_template and exit"`
 	MigrateFilenamesDryRun bool   `long:"migrate-filenames-dry-run" description:"Preview filename migration without writing changes (requires --migrate-filenames)"`
+	ReprocessAds           bool   `long:"reprocess-ads" description:"Remove advertisements from already downloaded episodes and exit"`
+	ReprocessFeed          string `long:"reprocess-feed" description:"Limit --reprocess-ads to one feed ID"`
+	ReprocessEpisode       string `long:"reprocess-episode" description:"Limit --reprocess-ads to one episode ID"`
+	ReprocessForce         bool   `long:"reprocess-force" description:"Also reprocess episodes that were already processed"`
 	Debug                  bool   `long:"debug"`
 	NoBanner               bool   `long:"no-banner"`
 }
@@ -62,6 +68,14 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
+	// Registered first, so it runs after all other cleanup
+	exitCode := 0
+	defer func() {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+	}()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -77,6 +91,10 @@ func main() {
 	}
 	if opts.MigrateFilenamesDryRun && !opts.MigrateFilenames {
 		log.Fatal("--migrate-filenames-dry-run requires --migrate-filenames")
+	}
+
+	if !opts.ReprocessAds && (opts.ReprocessFeed != "" || opts.ReprocessEpisode != "" || opts.ReprocessForce) {
+		log.Fatal("--reprocess-feed, --reprocess-episode and --reprocess-force require --reprocess-ads")
 	}
 
 	if !opts.NoBanner {
@@ -180,6 +198,34 @@ func main() {
 	manager, err := update.NewUpdater(cfg.Feeds, keys, cfg.Server.Hostname, downloader, database, storage)
 	if err != nil {
 		log.WithError(err).Fatal("failed to create updater")
+	}
+
+	for _, _feed := range cfg.Feeds {
+		if !_feed.AdRemoval.IsEnabled() {
+			continue
+		}
+		if _feed.Format == model.FormatVideo {
+			log.Warnf("ad removal is not supported for video feed %q", _feed.ID)
+			continue
+		}
+		if err := adremoval.CheckDependencies(ctx); err != nil {
+			log.WithError(err).Fatal("ad removal dependencies are missing")
+		}
+		manager.SetAdRemover(adremoval.New(nil))
+		break
+	}
+
+	if opts.ReprocessAds {
+		go func() {
+			<-stop
+			cancel()
+		}()
+		if err := reprocessAds(ctx, manager, cfg.Feeds, opts); err != nil {
+			log.WithError(err).Error("reprocessing failed")
+			// Fatal would skip closing the database
+			exitCode = 1
+		}
+		return
 	}
 
 	// In Headless mode, do one round of feed updates and quit
@@ -304,4 +350,40 @@ func main() {
 			}
 		}
 	})
+}
+
+func reprocessAds(ctx context.Context, manager *update.Manager, feeds map[string]*feed.Config, opts Opts) error {
+	if opts.ReprocessFeed != "" {
+		if _, ok := feeds[opts.ReprocessFeed]; !ok {
+			return fmt.Errorf("unknown feed %q", opts.ReprocessFeed)
+		}
+	}
+
+	var (
+		result  error
+		matched bool
+	)
+	for id, _feed := range feeds {
+		if opts.ReprocessFeed != "" && opts.ReprocessFeed != id {
+			continue
+		}
+		if opts.ReprocessFeed == "" && (!_feed.AdRemoval.IsEnabled() || _feed.Format == model.FormatVideo) {
+			continue
+		}
+		matched = true
+
+		count, err := manager.Reprocess(ctx, _feed, update.ReprocessOptions{
+			EpisodeID: opts.ReprocessEpisode,
+			Force:     opts.ReprocessForce,
+		})
+		log.WithField("feed_id", id).Infof("reprocessed %d episode(s)", count)
+		if err != nil {
+			result = multierror.Append(result, err)
+		}
+	}
+
+	if !matched {
+		return fmt.Errorf("no audio feed has ad removal enabled")
+	}
+	return result
 }

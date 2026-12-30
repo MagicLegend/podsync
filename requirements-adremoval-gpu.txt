@@ -1,0 +1,2 @@
+# CUDA 12 libraries used by CTranslate2. cuBLAS 12 still supports Pascal GPUs such as the GTX 1060.
+nvidia-cublas-cu12==12.9.1.4

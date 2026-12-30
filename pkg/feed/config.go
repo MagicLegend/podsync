@@ -62,6 +62,8 @@ type Config struct {
 	// FilenameTemplate controls output media filename (without extension)
 	// Supported tokens: {{id}}, {{title}}, {{pub_date}}, {{feed_id}}
 	FilenameTemplate string `toml:"filename_template"`
+	// AdRemoval overrides the global advertisement removal settings for this feed
+	AdRemoval *AdRemoval `toml:"ad_removal"`
 }
 
 type CustomFormat struct {

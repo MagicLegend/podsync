@@ -1,0 +1,9 @@
+# Inference runtime for advertisement removal
+faster-whisper==1.2.1
+ctranslate2==4.9.5
+tokenizers==0.23.3
+huggingface_hub==2.8.0
+numpy==2.6.0
+onnxruntime==1.32.0
+# PyAV 19 removed an argument that faster-whisper 1.2.1 passes to av.open
+av==16.1.0

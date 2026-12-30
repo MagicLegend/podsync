@@ -19,6 +19,8 @@ Podsync is a Go-based service that converts YouTube, Vimeo, SoundCloud, and Twit
 - **fs/**: Storage abstraction supporting local filesystem and S3-compatible storage
 - **model/**: Core data structures and domain models
 - **ytdl/**: YouTube-dl wrapper for media downloading
+- **adremoval/**: Local advertisement detection and removal (`worker.py` runs
+  the models, Go makes all decisions, FFmpeg cuts by stream copy)
 
 ### Services (`services/`)
 - **update/**: Feed update orchestration, scheduling, episode filtering via matcher.go
@@ -49,6 +51,15 @@ Understanding how episodes flow through the system:
 - Downloads happen to temp directory first, then copied to storage to prevent incomplete files
 - On success: status set to `EpisodeDownloaded` with file size recorded
 - On failure: status set to `EpisodeError`, retry attempted next cycle
+
+### Advertisement Removal (optional)
+- Runs between download and publishing for audio feeds with
+  `ad_removal.enabled` (`services/update/ad_removal.go`)
+- A pending record in the episode's `ad_removal` field allows recovery from
+  interrupted writes; size and duration come from the published file
+- `--reprocess-ads` handles already downloaded episodes
+  (`services/update/reprocess.go`)
+- See `docs/ad_removal.md` for options and detection rules
 
 ### Cleanup Phase (Important!)
 - `cleanup()` in `updater.go:373-441` runs AFTER each successful update cycle
@@ -247,6 +258,10 @@ custom_binary = "/path/to/yt-dlp"      # Custom youtube-dl/yt-dlp binary
 [cleanup]
 keep_last = 50                         # Applied to all feeds unless overridden
 ```
+
+### Advertisement Removal
+`[ad_removal]` with per-feed `[feeds.{ID}.ad_removal]` overrides, off by default.
+All options are documented in `docs/ad_removal.md`.
 
 ### Logging
 ```toml
@@ -494,6 +509,7 @@ This project uses golangci-lint with strict formatting rules configured in `.gol
 - Feed generation: `pkg/feed/xml.go` (RSS, filename handling)
 - Filename migration: `services/migrate/migrate.go`
 - Web server: `services/web/server.go`
+- Ad detection rules: `pkg/adremoval/detect.go`, `pkg/adremoval/cues.go`
 - YouTube builder: `pkg/builder/youtube.go`
 - Vimeo builder: `pkg/builder/vimeo.go`
 - SoundCloud builder: `pkg/builder/soundcloud.go`

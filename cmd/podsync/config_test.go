@@ -513,3 +513,50 @@ func setup(t *testing.T, file string) string {
 
 	return f.Name()
 }
+
+func TestAdRemovalConfig(t *testing.T) {
+	const file = `
+[storage.local]
+data_dir = "/data"
+
+[ad_removal]
+enabled = true
+whisper_model = "small"
+confidence_threshold = 0.95
+
+[feeds.A]
+url = "https://youtube.com/@a"
+
+[feeds.B]
+url = "https://youtube.com/@b"
+  [feeds.B.ad_removal]
+  enabled = false
+  sponsorblock = false
+  commercial_phrases = ["acme"]
+`
+	path := setup(t, file)
+	defer os.Remove(path)
+
+	config, err := LoadConfig(path)
+	require.NoError(t, err)
+
+	a, b := config.Feeds["A"].AdRemoval, config.Feeds["B"].AdRemoval
+	assert.True(t, a.IsEnabled())
+	assert.True(t, a.UseSponsorBlock())
+	assert.Equal(t, "small", a.WhisperModel)
+	assert.Equal(t, 0.95, a.ConfidenceThreshold)
+	assert.Equal(t, filepath.Join(filepath.Dir(path), "models"), a.CacheDir)
+	assert.False(t, b.IsEnabled())
+	assert.False(t, b.UseSponsorBlock())
+	assert.Equal(t, "small", b.WhisperModel)
+	assert.Equal(t, []string{"acme"}, b.CommercialPhrases)
+}
+
+func TestAdRemovalDisabledByDefault(t *testing.T) {
+	path := setup(t, "[storage.local]\ndata_dir = \"/data\"\n[feeds.A]\nurl = \"https://youtube.com/@a\"\n")
+	defer os.Remove(path)
+
+	config, err := LoadConfig(path)
+	require.NoError(t, err)
+	assert.False(t, config.Feeds["A"].AdRemoval.IsEnabled())
+}

@@ -35,6 +35,7 @@ type Manager struct {
 	fs         fs.Storage
 	feeds      map[string]*feed.Config
 	keys       map[model.Provider]feed.KeyProvider
+	adRemover  AdRemover
 }
 
 func NewUpdater(
@@ -63,6 +64,10 @@ func (u *Manager) Update(ctx context.Context, feedConfig *feed.Config) error {
 	}).Infof("-> updating %s", feedConfig.URL)
 
 	started := time.Now()
+
+	if err := u.recoverPublishing(ctx, feedConfig); err != nil {
+		return errors.Wrap(err, "recovery failed")
+	}
 
 	if err := u.updateFeed(ctx, feedConfig); err != nil {
 		return errors.Wrap(err, "update failed")
@@ -177,6 +182,11 @@ func (u *Manager) fetchEpisodes(ctx context.Context, feedConfig *feed.Config) ([
 			return nil
 		}
 
+		if adRemovalGivenUp(feedConfig, episode) {
+			logger.Debugf("skipping, advertisement removal failed %d time(s)", episode.AdRemoval.Attempts)
+			return nil
+		}
+
 		// Limit the number of episodes downloaded at once
 		pageSize--
 		if pageSize < 0 {
@@ -219,7 +229,18 @@ func (u *Manager) downloadEpisodes(ctx context.Context, feedConfig *feed.Config,
 
 		// Check whether episode already exists
 		size, err := u.fs.Size(ctx, fmt.Sprintf("%s/%s", feedID, episodeName))
-		if err == nil {
+		if err == nil && u.adRemovalEnabled(feedConfig) {
+			if isPending(episode, size) {
+				// Interrupted after the processed file was stored
+				logger.Infof("recovering published episode %q", episode.ID)
+				if err := u.db.UpdateEpisode(feedID, episode.ID, applyPending); err != nil {
+					return err
+				}
+				continue
+			}
+			// The file was never confirmed to be processed, replace it
+			logger.Warnf("replacing unprocessed file of episode %q", episode.ID)
+		} else if err == nil {
 			logger.Infof("episode %q already exists on disk", episode.ID)
 
 			// File already exists, update file status and disk size
@@ -255,22 +276,7 @@ func (u *Manager) downloadEpisodes(ctx context.Context, feedConfig *feed.Config,
 				break
 			}
 
-			// Execute episode download error hooks
-			if len(feedConfig.OnEpisodeDownloadError) > 0 {
-				env := []string{
-					"FEED_NAME=" + feedID,
-					"EPISODE_TITLE=" + episode.Title,
-					"ERROR_MESSAGE=" + err.Error(),
-				}
-
-				for i, hook := range feedConfig.OnEpisodeDownloadError {
-					if hookErr := hook.Invoke(env); hookErr != nil {
-						logger.Errorf("failed to execute episode download error hook %d: %v", i+1, hookErr)
-					} else {
-						logger.Infof("episode download error hook %d executed successfully", i+1)
-					}
-				}
-			}
+			runErrorHooks(feedConfig, episode, err, logger)
 
 			if err := u.db.UpdateEpisode(feedID, episode.ID, func(episode *model.Episode) error {
 				episode.Status = model.EpisodeError
@@ -282,9 +288,28 @@ func (u *Manager) downloadEpisodes(ctx context.Context, feedConfig *feed.Config,
 			continue
 		}
 
+		publish := tempFile
+		var processed *processedEpisode
+		if u.adRemovalEnabled(feedConfig) {
+			processed, err = u.removeAds(ctx, feedConfig, episode, tempFile)
+			tempFile.Close()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				logger.WithError(err).Error("advertisement removal failed")
+				runErrorHooks(feedConfig, episode, err, logger)
+				continue
+			}
+			publish = processed.file
+		}
+
 		logger.Debug("copying file")
-		fileSize, err := u.fs.Create(ctx, fmt.Sprintf("%s/%s", feedID, episodeName), tempFile)
-		tempFile.Close()
+		fileSize, err := u.fs.Create(ctx, fmt.Sprintf("%s/%s", feedID, episodeName), publish)
+		publish.Close()
+		if processed != nil {
+			processed.cleanup()
+		}
 		if err != nil {
 			logger.WithError(err).Error("failed to copy file")
 			return err
@@ -311,6 +336,11 @@ func (u *Manager) downloadEpisodes(ctx context.Context, feedConfig *feed.Config,
 
 		logger.Infof("successfully downloaded file %q", episode.ID)
 		if err := u.db.UpdateEpisode(feedID, episode.ID, func(episode *model.Episode) error {
+			if processed != nil {
+				if err := applyPending(episode); err != nil {
+					return err
+				}
+			}
 			episode.Size = fileSize
 			episode.Status = model.EpisodeDownloaded
 			return nil
@@ -438,4 +468,23 @@ func (u *Manager) cleanup(ctx context.Context, feedConfig *feed.Config) error {
 	}
 
 	return result.ErrorOrNil()
+}
+
+func runErrorHooks(feedConfig *feed.Config, episode *model.Episode, cause error, logger log.FieldLogger) {
+	// Execute episode download error hooks
+	if len(feedConfig.OnEpisodeDownloadError) > 0 {
+		env := []string{
+			"FEED_NAME=" + feedConfig.ID,
+			"EPISODE_TITLE=" + episode.Title,
+			"ERROR_MESSAGE=" + cause.Error(),
+		}
+
+		for i, hook := range feedConfig.OnEpisodeDownloadError {
+			if hookErr := hook.Invoke(env); hookErr != nil {
+				logger.Errorf("failed to execute episode download error hook %d: %v", i+1, hookErr)
+			} else {
+				logger.Infof("episode download error hook %d executed successfully", i+1)
+			}
+		}
+	}
 }

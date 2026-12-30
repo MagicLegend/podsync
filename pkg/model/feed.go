@@ -41,6 +41,8 @@ type Episode struct {
 	Size        int64         `json:"size"`
 	Order       string        `json:"order"`
 	Status      EpisodeStatus `json:"status"` // Disk status
+	// AdRemoval is nil for episodes that never went through advertisement removal
+	AdRemoval *AdRemovalState `json:"ad_removal,omitempty"`
 }
 
 type Feed struct {

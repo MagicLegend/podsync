@@ -180,6 +180,12 @@ services:
 $ docker compose up
 ```
 
+## ✂️ Advertisement removal
+
+Podsync can remove advertisements from audio episodes using local AI models,
+optionally on an NVIDIA GPU. See [Local advertisement removal](./docs/ad_removal.md)
+for configuration, the Docker image and migration instructions.
+
 ## 📦 How to make a release
 
 Just push a git tag. CI will do the rest.
@@ -194,3 +200,4 @@ This fork adds the following features while maintaining compatibility with upstr
 
 - Configurable `filename_template` for downloaded media and RSS enclosure paths
 - Optional one-time filename migration CLI (`--migrate-filenames`, `--migrate-filenames-dry-run`)
+- Local [advertisement removal](./docs/ad_removal.md) for audio episodes

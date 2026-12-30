@@ -38,6 +38,8 @@ type Config struct {
 	Downloader ytdl.Config `toml:"downloader"`
 	// Global cleanup policy applied to feeds that don't specify their own cleanup policy
 	Cleanup *feed.Cleanup `toml:"cleanup"`
+	// Global advertisement removal settings, feeds may override individual options
+	AdRemoval *feed.AdRemoval `toml:"ad_removal"`
 }
 
 type Log struct {
@@ -121,7 +123,14 @@ func (c *Config) validate() error {
 		result = multierror.Append(result, errors.New("at least one feed must be specified"))
 	}
 
+	if err := c.AdRemoval.Validate(); err != nil {
+		result = multierror.Append(result, errors.Wrap(err, "invalid ad_removal"))
+	}
+
 	for id, f := range c.Feeds {
+		if err := f.AdRemoval.Validate(); err != nil {
+			result = multierror.Append(result, errors.Wrapf(err, "invalid ad_removal for %q", id))
+		}
 		if f.URL == "" {
 			result = multierror.Append(result, errors.Errorf("URL is required for %q", id))
 		}
@@ -196,6 +205,8 @@ func (c *Config) applyDefaults(configPath string) {
 		if _feed.Clean == nil && c.Cleanup != nil {
 			_feed.Clean = c.Cleanup
 		}
+
+		_feed.AdRemoval = feed.ResolveAdRemoval(c.AdRemoval, _feed.AdRemoval, filepath.Join(filepath.Dir(configPath), "models"))
 	}
 }
 
