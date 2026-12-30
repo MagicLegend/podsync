@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
@@ -82,17 +83,49 @@ func (l *Local) Create(_ctx context.Context, name string, reader io.Reader) (int
 	return written, nil
 }
 
-func (l *Local) copyFile(source io.Reader, destinationPath string) (int64, error) {
-	dest, err := os.Create(destinationPath)
+// copyFile writes to a temporary file first and renames it, so that incomplete files are never published
+func (l *Local) copyFile(source io.Reader, destinationPath string) (written int64, err error) {
+	dir, name := filepath.Split(destinationPath)
+	prefix := "." + name + ".partial-"
+
+	// Remove leftovers of interrupted writes
+	if entries, err := os.ReadDir(filepath.Clean(dir)); err == nil {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), prefix) {
+				_ = os.Remove(filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+
+	dest, err := os.CreateTemp(filepath.Clean(dir), prefix+"*")
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to create destination file")
 	}
 
-	defer dest.Close()
+	defer func() {
+		if err != nil {
+			_ = dest.Close()
+			_ = os.Remove(dest.Name())
+		}
+	}()
 
-	written, err := io.Copy(dest, source)
+	written, err = io.Copy(dest, source)
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to copy data")
+	}
+
+	// CreateTemp restricts access to the owner, published files must stay readable
+	if err = dest.Chmod(0o644); err != nil {
+		return 0, errors.Wrap(err, "failed to set file permissions")
+	}
+	if err = dest.Sync(); err != nil {
+		return 0, errors.Wrap(err, "failed to flush file")
+	}
+	if err = dest.Close(); err != nil {
+		return 0, errors.Wrap(err, "failed to close file")
+	}
+	if err = os.Rename(dest.Name(), destinationPath); err != nil {
+		return 0, errors.Wrap(err, "failed to move file into place")
 	}
 
 	return written, nil

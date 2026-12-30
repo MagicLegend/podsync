@@ -3,12 +3,16 @@ package fs
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -144,4 +148,25 @@ func TestLocal_NoListing_Disabled(t *testing.T) {
 	file, err := stor.Open("/feed1")
 	assert.NoError(t, err)
 	file.Close()
+}
+
+func TestLocal_CreateNeverPublishesIncompleteFiles(t *testing.T) {
+	dir := t.TempDir()
+	local, err := NewLocal(dir, false, false)
+	require.NoError(t, err)
+
+	_, err = local.Create(testCtx, "feed/episode", strings.NewReader("complete"))
+	require.NoError(t, err)
+
+	broken := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(errors.New("interrupted")))
+	_, err = local.Create(testCtx, "feed/episode", broken)
+	require.Error(t, err)
+
+	data, err := os.ReadFile(filepath.Join(dir, "feed", "episode"))
+	require.NoError(t, err)
+	assert.Equal(t, "complete", string(data))
+
+	entries, err := os.ReadDir(filepath.Join(dir, "feed"))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
 }
